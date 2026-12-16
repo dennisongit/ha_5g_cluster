@@ -1,0 +1,10 @@
+#cloud-config
+package_update: true
+packages:
+  - python3
+  - iproute2
+  - avahi-daemon
+  - libnss-mdns
+runcmd:
+  - systemctl enable --now avahi-daemon
+  - mkdir -p /opt/sensor && chown ubuntu:ubuntu /opt/sensor

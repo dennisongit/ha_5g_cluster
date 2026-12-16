@@ -1,0 +1,19 @@
+#cloud-config
+package_update: true
+packages:
+  - erlang
+  - redis-tools
+  - avahi-daemon
+  - libnss-mdns
+write_files:
+  - path: /home/ubuntu/.erlang.cookie
+    owner: ubuntu:ubuntu
+    permissions: '0400'
+    content: IOT5GSECRETCOOKIE
+  - path: /root/.erlang.cookie
+    owner: root:root
+    permissions: '0400'
+    content: IOT5GSECRETCOOKIE
+runcmd:
+  - systemctl enable --now avahi-daemon
+  - mkdir -p /opt/iot5g && chown ubuntu:ubuntu /opt/iot5g

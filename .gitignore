@@ -1,0 +1,5 @@
+*.log
+*.beam
+*.dump
+__pycache__/
+venv/

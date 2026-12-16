@@ -1,0 +1,10 @@
+#cloud-config
+package_update: true
+packages:
+  - redis-server
+  - avahi-daemon
+  - libnss-mdns
+runcmd:
+  - systemctl disable --now redis-server
+  - systemctl enable --now avahi-daemon
+  - mkdir -p /opt/redis-cluster/{7000,7001} && chown -R ubuntu:ubuntu /opt/redis-cluster

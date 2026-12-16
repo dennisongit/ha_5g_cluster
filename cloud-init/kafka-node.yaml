@@ -1,0 +1,36 @@
+#cloud-config
+package_update: true
+packages:
+  - openjdk-21-jre-headless
+  - wget
+  - uuid-runtime
+
+write_files:
+  - path: /etc/systemd/system/iot5g-kafka.service
+    permissions: '0644'
+    content: |
+      [Unit]
+      Description=5G IoT Apache Kafka Broker (KRaft)
+      After=network-online.target
+      Wants=network-online.target
+
+      [Service]
+      Type=simple
+      User=ubuntu
+      Group=ubuntu
+      Environment="KAFKA_HEAP_OPTS=-Xmx640M -Xms640M"
+      ExecStart=/opt/kafka/bin/kafka-server-start.sh /opt/kafka/config/server.properties
+      ExecStop=/opt/kafka/bin/kafka-server-stop.sh
+      Restart=always
+      RestartSec=5
+
+      [Install]
+      WantedBy=multi-user.target
+
+runcmd:
+  - mkdir -p /opt/kafka /opt/kafka-data
+  - wget -q https://apache.org -O /tmp/kafka.tgz
+  - tar -xzf /tmp/kafka.tgz -C /opt/kafka --strip-components=1
+  - rm -f /tmp/kafka.tgz
+  - chown -R ubuntu:ubuntu /opt/kafka /opt/kafka-data
+  - systemctl daemon-reload
