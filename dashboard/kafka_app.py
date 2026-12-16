@@ -1,4 +1,9 @@
 import json
+import re
+import subprocess
+import threading
+import time
+import markdown
 from fastapi import FastAPI, Query
 from fastapi.responses import HTMLResponse
 from kafka import KafkaConsumer, TopicPartition
@@ -14,6 +19,32 @@ BROKERS_META = [
 TOPIC = "iot.5g.telemetry"
 DEVICES = [f"sensor-ottawa-0{i}" for i in range(1, 7)]
 
+# Background cache for true KRaft Controller (LeaderId & LeaderEpoch)
+QUORUM_STATE = {"leader_id": None, "epoch": None}
+
+def poll_true_kraft_controller():
+    cmd = (
+        'VM=$(multipass list --format csv | awk -F, "/^vm-kafka-0[1-3],Running/ {print \\$1; exit}"); '
+        'if [ -n "$VM" ]; then '
+        'multipass exec "$VM" -- /opt/kafka/bin/kafka-metadata-quorum.sh '
+        '--bootstrap-server 10.97.0.235:9092,10.97.0.102:9092,10.97.0.79:9092 '
+        'describe --status; fi'
+    )
+    while True:
+        try:
+            out = subprocess.check_output(["bash", "-c", cmd], stderr=subprocess.DEVNULL, text=True, timeout=8)
+            m_id = re.search(r"LeaderId:\s*(\d+)", out)
+            m_ep = re.search(r"LeaderEpoch:\s*(\d+)", out)
+            if m_id:
+                QUORUM_STATE["leader_id"] = int(m_id.group(1))
+            if m_ep:
+                QUORUM_STATE["epoch"] = int(m_ep.group(1))
+        except Exception:
+            pass
+        time.sleep(4)
+
+threading.Thread(target=poll_true_kraft_controller, daemon=True).start()
+
 @app.get("/api/cluster")
 def get_cluster_status():
     try:
@@ -23,7 +54,6 @@ def get_cluster_status():
             api_version_auto_timeout_ms=1500,
         )
         cluster_info = admin.describe_cluster()
-        controller_id = cluster_info.get("controller_id")
         online_ids = {b["node_id"] for b in cluster_info.get("brokers", [])}
 
         topics = admin.describe_topics([TOPIC])
@@ -39,15 +69,22 @@ def get_cluster_status():
                     "isr": p["isr"],
                 })
 
+        true_controller = QUORUM_STATE["leader_id"]
         brokers = [
             {
                 **b,
                 "online": b["id"] in online_ids,
-                "is_controller": b["id"] == controller_id,
+                "is_controller": (b["id"] == true_controller) and (b["id"] in online_ids),
             }
             for b in BROKERS_META
         ]
-        return {"ok": True, "controller_id": controller_id, "brokers": brokers, "partitions": partitions}
+        return {
+            "ok": True,
+            "controller_id": true_controller,
+            "leader_epoch": QUORUM_STATE["epoch"],
+            "brokers": brokers,
+            "partitions": partitions,
+        }
     except Exception as e:
         return {"ok": False, "error": str(e), "brokers": BROKERS_META, "partitions": []}
 
@@ -92,6 +129,41 @@ def get_history(limit: int = Query(150, ge=10, le=5000), from_beginning: bool = 
         history[dev].sort(key=lambda x: x.get("seq") or 0)
     return {"total_retained": total_retained, "fetched": fetched, "devices": history}
 
+@app.get("/guide", response_class=HTMLResponse)
+def view_guide():
+    with open("/my_stuff/ha_5g_cluster/README.md", "r") as f:
+        html_body = markdown.markdown(f.read(), extensions=["tables", "fenced_code"])
+    return f"""<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>5G IoT Cluster Architecture Guide</title>
+  <style>
+    body {{ font-family: system-ui, sans-serif; background: #0f172a; color: #f8fafc; max-width: 960px; margin: 32px auto; padding: 0 24px; line-height: 1.6; }}
+    h1 {{ color: #38bdf8; border-bottom: 1px solid #334155; padding-bottom: 10px; }}
+    h2 {{ color: #f59e0b; margin-top: 28px; }}
+    h3 {{ color: #cbd5e1; }}
+    code {{ background: #1e293b; color: #38bdf8; padding: 2px 6px; border-radius: 4px; font-size: 13px; }}
+    pre {{ background: #1e293b; padding: 14px; border-radius: 8px; overflow-x: auto; border: 1px solid #334155; }}
+    pre code {{ background: none; padding: 0; color: #e2e8f0; }}
+    table {{ width: 100%; border-collapse: collapse; margin: 16px 0; background: #1e293b; border-radius: 8px; overflow: hidden; }}
+    th, td {{ padding: 10px 14px; border: 1px solid #334155; text-align: left; font-size: 14px; }}
+    th {{ background: #0284c7; color: #fff; }}
+    a {{ color: #38bdf8; text-decoration: none; }}
+    .nav {{ margin-bottom: 20px; display: flex; gap: 16px; }}
+    .btn {{ background: #1e293b; border: 1px solid #475569; padding: 6px 14px; border-radius: 6px; color: #f8fafc; font-weight: 600; }}
+    .btn:hover {{ background: #f59e0b; color: #000; }}
+  </style>
+</head>
+<body>
+  <div class="nav">
+    <a class="btn" href="/">&larr; Back to Kafka Dashboard (:8091)</a>
+    <a class="btn" href="http://127.0.0.1:8090" target="_blank">Open Live Redis Dashboard (:8090)</a>
+  </div>
+  {html_body}
+</body>
+</html>"""
+
 @app.get("/", response_class=HTMLResponse)
 def index():
     return """<!DOCTYPE html>
@@ -125,7 +197,7 @@ def index():
   </style>
 </head>
 <body>
-  <h1>Kafka Historical Replay &amp; HA Cluster Dashboard (Port 8091)</h1>
+  <h1>Kafka Historical Replay &amp; HA Cluster Dashboard (Port 8091) <a href="/guide" style="float:right;font-size:14px;background:#334155;color:#38bdf8;padding:6px 14px;border-radius:6px;text-decoration:none;border:1px solid #475569;">View Architecture Guide</a></h1>
   <div class="sub">3-Node KRaft Quorum (10.97.0.235, 10.97.0.102, 10.97.0.79 | RF=3 | min.insync.replicas=2)</div>
 
   <div class="cluster-box">
@@ -167,7 +239,8 @@ def index():
         }
 
         const upCount = data.brokers.filter(b => b.online).length;
-        qBadge.textContent = `${upCount}/3 Brokers Online | Active Controller: Node ${data.controller_id}`;
+        const ctrlText = data.controller_id ? `Node ${data.controller_id} (Epoch ${data.leader_epoch ?? '-'})` : 'Electing...';
+        qBadge.textContent = `${upCount}/3 Brokers Online | True KRaft Controller: ${ctrlText}`;
         qBadge.style.color = upCount === 3 ? '#4ade80' : '#fbbf24';
 
         bDiv.innerHTML = data.brokers.map(b => `
